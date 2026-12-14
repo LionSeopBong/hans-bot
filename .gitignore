@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+
+# Local run data (never commit)
+logs/
+board/tasks/*
+!board/tasks/.gitkeep
+_backup/
+
+# Local settings may hold keys or tokens
+hub.config.json
+
+# Update packages
+*.zip

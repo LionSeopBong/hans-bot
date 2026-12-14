@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hub</title>
+<style>
+  :root { --bg:#fafaf9; --fg:#1c1917; --muted:#78716c; --line:#e7e5e4; --user:#e7e5e4; --accent:#1c1917; --err:#b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1c1917; --fg:#f5f5f4; --muted:#a8a29e; --line:#44403c; --user:#292524; --accent:#f5f5f4; --err:#f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
+         font:15px/1.6 system-ui, "Malgun Gothic", sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; flex:1; }
+  #status { color:var(--muted); font-size:13px; }
+  #log { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:820px; white-space:pre-wrap; word-break:break-word; }
+  .user { align-self:flex-end; background:var(--user); padding:8px 12px; border-radius:10px; }
+  .assistant { align-self:flex-start; }
+  .tool { color:var(--muted); font-size:13px; }
+  .error { color:var(--err); }
+  #checks { padding:8px 16px; border-bottom:1px solid var(--line); font-size:13px; color:var(--muted); display:none; }
+  #checks.show { display:block; }
+  #checks .row { display:flex; gap:8px; }
+  #checks .fail { color:var(--err); }
+  #checks .warn { color:#b45309; }
+  .stages { align-self:flex-start; border:1px solid var(--line); border-radius:10px; padding:10px 14px; min-width:320px; max-width:820px; }
+  .stages .st { display:flex; gap:10px; }
+  .stages .st .name { width:90px; color:var(--muted); }
+  .stages .st.failed { color:var(--err); }
+  .stages .detail { white-space:pre-wrap; word-break:break-word; font-size:13px; color:var(--muted); margin:0 0 6px 100px; }
+  .stages .st.failed + .detail { color:var(--err); }
+  .stages a { color:inherit; }
+  #chips { display:flex; gap:8px; padding:8px 16px 0; flex-wrap:wrap; }
+  #chips button { padding:4px 10px; font-size:13px; color:var(--muted); }
+  #target { max-width:260px; }
+  select { padding:0 8px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit; font:inherit; }
+  form { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+  textarea { flex:1; resize:none; height:64px; padding:8px 10px; border:1px solid var(--line); border-radius:8px;
+             background:transparent; color:inherit; font:inherit; }
+  button { padding:0 16px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit;
+           font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hub <span id="ver" style="font-weight:400;color:var(--muted);font-size:12px"></span></h1>
+  <span id="status">연결 중…</span>
+  <button id="audit" type="button">실행 기록</button>
+  <button id="new" type="button">새 대화</button>
+</header>
+<div id="checks"></div>
+<div id="chips"></div>
+<div id="log"></div>
+<form id="form">
+  <select id="mode" title="대화 또는 작업을 실행할 저장소"><option value="">조사(읽기)</option></select>
+  <select id="target" title="조사할 폴더·저장소"></select>
+  <textarea id="input" placeholder="메시지 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+  <button id="stop" type="button" disabled>중단</button>
+  <button id="send" class="primary" type="submit" disabled>보내기</button>
+</form>
+<script>
+const log = document.getElementById('log');
+const input = document.getElementById('input');
+const sendBtn = document.getElementById('send');
+const stopBtn = document.getElementById('stop');
+const statusEl = document.getElementById('status');
+let ws, sessionId = null, current = null, running = false, stages = null, taskText = null;
+const modeEl = document.getElementById('mode');
+const targetEl = document.getElementById('target');
+const chipsEl = document.getElementById('chips');
+const CHIPS = [
+  ['최근 커밋 요약', '현재 브랜치의 최근 커밋 10개를 요약해줘. 커밋마다 실제로 무엇이 바뀌었는지 보고, 메시지와 실제 변경이 다르면 알려줘.'],
+  ['브랜치 차이', '브랜치 [A] 와 [B] 의 차이를 커밋별로 설명해줘. 작성자와 바뀐 파일도 함께.'],
+  ['머지 전 확인', '브랜치 [A] 를 [B] 에 합치기 전에 확인할 것을 알려줘. 겹치는 파일과 충돌 가능성, 한쪽에만 있는 커밋을 보고.'],
+];
+CHIPS.forEach(([label, text]) => {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+  b.onclick = () => { input.value = text; input.focus(); };
+  chipsEl.appendChild(b);
+});
+function fillTargets(list) {
+  targetEl.innerHTML = '';
+  list.forEach((t) => { const o = document.createElement('option'); o.value = t.path; o.textContent = t.label; targetEl.appendChild(o); });
+}
+function syncMode() {
+  const inspect = !modeEl.value;
+  targetEl.style.display = inspect ? '' : 'none';
+  chipsEl.style.display = inspect ? '' : 'none';
+}
+function resetSession() { sessionId = null; try { sessionStorage.removeItem('hubSession'); } catch (e) {} }
+modeEl.addEventListener('change', syncMode);
+targetEl.addEventListener('change', () => { resetSession(); add('tool', '조사 폴더를 바꿔 새 대화로 시작합니다: ' + targetEl.value); });
+const checksEl = document.getElementById('checks');
+const STAGE_NAMES = { worktree: '작업 폴더', implement: '구현', commit: '커밋', push: 'push', pr: 'PR' };
+const STAGE_MARK = { running: '…', done: '✓', failed: '✗', skipped: '–', cancelled: '■' };
+try { sessionId = sessionStorage.getItem('hubSession'); } catch (e) {}
+
+function add(cls, text) {
+  const el = document.createElement('div');
+  el.className = 'msg ' + cls;
+  el.textContent = text;
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+function setRunning(v) {
+  running = v;
+  sendBtn.disabled = v || !ws || ws.readyState !== 1;
+  stopBtn.disabled = !v;
+  statusEl.textContent = v ? '실행 중…' : (ws && ws.readyState === 1 ? '대기' : '연결 끊김');
+}
+function renderChecks(items) {
+  checksEl.innerHTML = '';
+  if (!items) { checksEl.textContent = '시작 점검 중…'; checksEl.className = 'show'; return; }
+  const count = (l) => items.filter((i) => i.level === l).length;
+  const head = document.createElement('div');
+  head.className = 'row';
+  head.textContent = '시작 점검: 정상 ' + count('ok') + ' / 경고 ' + count('warn') + ' / 실패 ' + count('fail');
+  const again = document.createElement('button');
+  again.type = 'button'; again.textContent = '다시 점검';
+  again.onclick = () => { renderChecks(null); ws.send(JSON.stringify({ type: 'recheck' })); };
+  head.appendChild(again);
+  checksEl.appendChild(head);
+  items.filter((i) => i.level !== 'ok').forEach((i) => {
+    const r = document.createElement('div');
+    r.className = i.level;
+    r.textContent = (i.level === 'fail' ? '✗ ' : '! ') + i.name + ': ' + i.detail;
+    checksEl.appendChild(r);
+  });
+  checksEl.className = 'show';
+}
+function newStages() {
+  const box = document.createElement('div');
+  box.className = 'msg stages';
+  stages = {};
+  Object.keys(STAGE_NAMES).forEach((k) => {
+    const row = document.createElement('div'); row.className = 'st';
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = STAGE_NAMES[k];
+    const mark = document.createElement('span'); mark.textContent = '';
+    row.append(name, mark);
+    const detail = document.createElement('div'); detail.className = 'detail'; detail.hidden = true;
+    box.append(row, detail);
+    stages[k] = { row, mark, detail };
+  });
+  log.appendChild(box);
+  log.scrollTop = log.scrollHeight;
+}
+function setStage(k, status, detail) {
+  const s = stages && stages[k];
+  if (!s) return;
+  s.mark.textContent = STAGE_MARK[status] || status;
+  s.row.className = 'st ' + status;
+  if (detail && status !== 'running') {
+    s.detail.hidden = false;
+    if (/^https:\/\//.test(detail)) {
+      s.detail.textContent = '';
+      const a = document.createElement('a'); a.href = detail; a.target = '_blank'; a.rel = 'noopener'; a.textContent = detail;
+      s.detail.appendChild(a);
+    } else s.detail.textContent = detail;
+  }
+}
+function renderAudit(r) {
+  const box = document.createElement('div');
+  box.className = 'msg stages';
+  const line = (text, cls) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = text; d.style.whiteSpace = 'pre-wrap'; box.appendChild(d); };
+  line('실행 기록 (최근 ' + r.sessions.length + '개 세션, 합계 $' + r.total_cost_usd + ')');
+  r.sessions.forEach((s) => {
+    const flagged = s.ran_flagged ? ' · 의심 ' + s.ran_flagged : '';
+    line('\n' + s.file + ' · ' + s.mode + ' · ' + (s.cost_usd != null ? '$' + s.cost_usd.toFixed(4) : '미완료') + ' · 거절 ' + s.denied + flagged
+      + '\n  폴더: ' + s.cwd + ' · 모델: ' + s.model + ' · 인증: ' + s.apiKeySource, s.ran_flagged ? 'error' : '');
+    s.commands.forEach((c) => line('  [' + c.outcome + '] ' + c.command + (c.flags.length ? '  ← ' + c.flags.join(', ') : ''), c.flags.length ? 'error' : ''));
+  });
+  line('\n작업 기록 (최근 ' + r.tasks.length + '개)');
+  r.tasks.forEach((t) => {
+    const st = Object.entries(t.stages || {}).map(([k, v]) => k + ':' + v).join(' ');
+    line(t.id + ' · ' + t.repo + ' · ' + t.status + (t.cost_usd != null ? ' · $' + Number(t.cost_usd).toFixed(4) : '') + '\n  ' + st + (t.branch ? '\n  브랜치: ' + t.branch : '') + (t.pr ? '\n  PR: ' + t.pr : '') + '\n  요청: ' + t.prompt);
+  });
+  log.appendChild(box);
+  log.scrollTop = log.scrollHeight;
+}
+document.getElementById('audit').addEventListener('click', () => ws.send(JSON.stringify({ type: 'audit' })));
+function connect() {
+  ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onopen = () => setRunning(false);
+  ws.onclose = () => { add('error', '서버 연결이 끊겼습니다. 페이지를 새로고침하세요.'); setRunning(false); };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'hello') {
+      fillTargets(m.targets);
+      document.getElementById('ver').textContent = 'v' + m.version;
+      m.repos.forEach((r) => { const o = document.createElement('option'); o.value = r; o.textContent = '작업: ' + r; modeEl.appendChild(o); });
+    }
+    else if (m.type === 'targets') fillTargets(m.targets);
+    else if (m.type === 'audit') renderAudit(m);
+    else if (m.type === 'checks') renderChecks(m.items);
+    else if (m.type === 'session') { sessionId = m.session_id; try { sessionStorage.setItem('hubSession', sessionId); } catch (e) {} }
+    else if (m.type === 'text') { if (!current) current = add('assistant', ''); current.textContent += m.text; log.scrollTop = log.scrollHeight; }
+    else if (m.type === 'tool') { current = null; add('tool', '도구: ' + m.name); }
+    else if (m.type === 'done') {
+      if (m.is_error) add('error', m.result || '오류로 끝났습니다.');
+      else if (!current && m.result) add('assistant', m.result);
+      current = null; setRunning(false);
+      statusEl.textContent = m.cost_usd != null ? '대기 · 이번 응답 $' + m.cost_usd.toFixed(4) : '대기';
+    }
+    else if (m.type === 'warn') add('error', '⚠ ' + m.message);
+    else if (m.type === 'cancelled') { current = null; add('tool', '중단했습니다.'); setRunning(false); }
+    else if (m.type === 'error') { current = null; add('error', m.message); setRunning(false); }
+    else if (m.type === 'task_start') { newStages(); taskText = null; }
+    else if (m.type === 'stage') setStage(m.stage, m.status, m.detail);
+    else if (m.type === 'task_text') { if (!taskText) taskText = add('tool', ''); taskText.textContent += m.text; log.scrollTop = log.scrollHeight; }
+    else if (m.type === 'task_tool') { taskText = null; add('tool', '도구: ' + m.name); }
+    else if (m.type === 'pr') {
+      add('assistant', 'PR 상태: ' + m.state + ' · 리뷰: ' + m.review + ' · 체크 성공 ' + m.checks.ok + ' / 실패 ' + m.checks.fail + ' / 진행 ' + m.checks.pending);
+    }
+    else if (m.type === 'task_end') { if (m.note) add(m.ok ? 'assistant' : 'error', m.note); setRunning(false); }
+  };
+}
+function send() {
+  const text = input.value.trim();
+  if (!text || running) return;
+  add('user', text);
+  input.value = '';
+  current = null;
+  setRunning(true);
+  if (modeEl.value) ws.send(JSON.stringify({ type: 'task', repo: modeEl.value, text }));
+  else {
+    // A saved session belongs to the folder it was started in; do not resume it from another.
+    let saved = null;
+    try { saved = sessionStorage.getItem('hubTarget'); } catch (e) {}
+    if (saved !== targetEl.value) sessionId = null;
+    try { sessionStorage.setItem('hubTarget', targetEl.value); } catch (e) {}
+    ws.send(JSON.stringify({ type: 'send', text, session_id: sessionId, cwd: targetEl.value }));
+  }
+}
+document.getElementById('form').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+stopBtn.addEventListener('click', () => ws.send(JSON.stringify({ type: 'cancel' })));
+document.getElementById('new').addEventListener('click', () => {
+  if (running) return;
+  resetSession();
+  log.innerHTML = ''; current = null;
+});
+syncMode();
+connect();
+</script>
+</body>
+</html>

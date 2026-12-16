@@ -33,7 +33,10 @@ def chat_args(cfg: dict) -> list[str]:
     """Inspect mode: read files anywhere under the registered roots plus read-only git."""
     allowed = ["Read", "Grep", "Glob"] + [f"Bash({p})" for p in GIT_READ]
     denied = [f"Read({p})" for p in cfg["denyRead"]] + [f"Bash({p})" for p in GIT_DENY]
-    args = ["--permission-mode", "dontAsk",
+    # Inspect answers are reading and summarizing, so a lighter model is enough and costs
+    # about half. A resumed conversation keeps the same model so the prompt cache stays warm.
+    args = ["--model", cfg.get("inspectModel", "sonnet"),
+            "--permission-mode", "dontAsk",
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", ",".join(allowed),
             "--max-budget-usd", str(cfg["inspectBudgetUsd"]),

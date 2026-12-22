@@ -5,7 +5,7 @@ from pathlib import Path
 
 import board
 import git_ops
-from claude_runner import ClaudeRun
+from claude_runner import ClaudeRun, skills_dir
 from git_ops import StageError
 
 ROOT = Path(__file__).parent
@@ -20,9 +20,10 @@ SCHEMA = {
         "commit_body": {"type": "string"},
         "pr_title": {"type": "string"},
         "pr_body": {"type": "string"},
-        "summary": {"type": "string"},
+        "title": {"type": "string", "description": "작업 한 줄 제목 (보드 카드에 보임)"},
+        "summary": {"type": "string", "description": "무엇을 했고, 무엇을 알게 됐고, 남은 것. 10줄 이내. 다음 작업이 읽는다"},
     },
-    "required": ["type", "slug", "commit_subject", "commit_body", "pr_title", "pr_body", "summary"],
+    "required": ["type", "slug", "commit_subject", "commit_body", "pr_title", "pr_body", "title", "summary"],
 }
 
 
@@ -51,7 +52,7 @@ def implement_args(cfg: dict, repo: dict) -> list[str]:
             "--tools", ",".join(tools), "--allowedTools", ",".join(allowed),
             "--strict-mcp-config", "--disable-slash-commands",
             "--max-budget-usd", str(cfg["taskBudgetUsd"]),
-            "--append-system-prompt-file", str(ROOT / "skills" / "implement.md"),
+            "--append-system-prompt-file", str(skills_dir(cfg) / "implement.md"),
             "--json-schema", json.dumps(SCHEMA)]
 
 
@@ -115,6 +116,8 @@ async def run_task(cfg: dict, repo_name: str, prompt: str, emit, handle: TaskHan
         result = done["structured"]
         validate(result)
         rec["cost_usd"] = done.get("cost_usd")
+        rec["title"] = result["title"]
+        rec["summary"] = result["summary"]
         await st("implement", "done", result["summary"])
 
         # 3. commit

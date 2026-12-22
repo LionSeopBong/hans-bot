@@ -49,6 +49,11 @@
            font:inherit; cursor:pointer; }
   button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
   button:disabled { opacity:.4; cursor:default; }
+  #modeAsk { position:fixed; left:50%; bottom:110px; transform:translateX(-50%); max-width:520px; background:var(--bg);
+             border:1px solid var(--line); border-radius:10px; padding:12px 14px; box-shadow:0 4px 16px rgba(0,0,0,.15); }
+  #modeAsk[hidden] { display:none; }
+  #modeAsk .btns { display:flex; gap:8px; justify-content:flex-end; margin-top:10px; }
+  #modeAsk button { padding:4px 12px; }
 </style>
 </head>
 <body>
@@ -62,12 +67,20 @@
 <div id="chips"></div>
 <div id="log"></div>
 <form id="form">
-  <select id="mode" title="대화 또는 작업을 실행할 저장소"><option value="">조사(읽기)</option></select>
+  <select id="mode" autocomplete="off" title="대화 또는 작업을 실행할 저장소"><option value="">조사(읽기)</option></select>
   <select id="target" title="조사할 폴더·저장소"></select>
   <textarea id="input" placeholder="메시지 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
   <button id="stop" type="button" disabled>중단</button>
   <button id="send" class="primary" type="submit" disabled>보내기</button>
 </form>
+<div id="modeAsk" hidden>
+  <div>이 요청은 읽기·정리 요청으로 보입니다. 작업 모드는 저장소 코드를 고쳐 PR을 만듭니다. 조사 모드로 보낼까요?</div>
+  <div class="btns">
+    <button type="button" id="askInspect" class="primary">조사로 보내기</button>
+    <button type="button" id="askTask">작업으로 계속</button>
+    <button type="button" id="askCancel">취소</button>
+  </div>
+</div>
 <script>
 const log = document.getElementById('log');
 const input = document.getElementById('input');
@@ -219,6 +232,7 @@ function connect() {
       fillTargets(m.targets);
       document.getElementById('ver').textContent = 'v' + m.version;
       m.repos.forEach((r) => { const o = document.createElement('option'); o.value = r; o.textContent = '작업: ' + r; modeEl.appendChild(o); });
+      modeEl.value = ''; syncMode();  // always start in inspect mode; the mode is never remembered
       (m.active || []).forEach((a) => { taskBox(a.task_id, a.repo).note.textContent = a.status === 'queued' ? '대기 중' : '진행 중 (이전 단계 기록은 실행 기록에서)'; });
     }
     else if (m.type === 'targets') fillTargets(m.targets);
@@ -252,9 +266,20 @@ function connect() {
     }
   };
 }
-function send() {
+// Words that mean "change the code". A task request without any of them is probably a read/summary request.
+const EDIT_WORDS = ['고쳐', '수정', '추가', '만들어', '생성', '구현', '바꿔', '삭제', '지워', '리팩터', '옮겨',
+  'fix', 'add', 'implement', 'create', 'refactor', 'change', 'remove'];
+function looksLikeEdit(text) { const t = text.toLowerCase(); return EDIT_WORDS.some((w) => t.includes(w)); }
+const askEl = document.getElementById('modeAsk');
+function hideAsk() { askEl.hidden = true; input.focus(); }
+document.getElementById('askInspect').onclick = () => { modeEl.value = ''; syncMode(); hideAsk(); send(true); };
+document.getElementById('askTask').onclick = () => { hideAsk(); send(true); };
+document.getElementById('askCancel').onclick = hideAsk;
+function send(confirmed) {
   const text = input.value.trim();
   if (!text || running) return;
+  if (modeEl.value && confirmed !== true && !looksLikeEdit(text)) { askEl.hidden = false; document.getElementById('askInspect').focus(); return; }
+  askEl.hidden = true;
   add('user', text);
   input.value = '';
   current = null;
@@ -278,6 +303,7 @@ document.getElementById('new').addEventListener('click', () => {
   resetSession();
   log.innerHTML = ''; current = null;
 });
+modeEl.value = '';
 syncMode();
 connect();
 </script>

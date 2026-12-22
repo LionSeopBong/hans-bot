@@ -42,18 +42,39 @@ class TaskHandle:
             self.run.cancel()
 
 
+def rule_path(folder: str) -> str:
+    """Folder -> permission-rule path. Absolute paths use `//`, Windows `D:\\x` becomes `//d/x`."""
+    p = folder.replace("\\", "/").rstrip("/")
+    m = re.match(r"^([A-Za-z]):(/.*)?$", p)
+    if m:
+        return f"//{m.group(1).lower()}{m.group(2) or ''}"
+    if p.startswith("/") and not p.startswith("//"):
+        return "/" + p
+    return p
+
+
 def implement_args(cfg: dict, repo: dict) -> list[str]:
     tools = ["Read", "Grep", "Glob", "Edit", "Write"]
     allowed = list(tools)
     if repo.get("bashAllow"):
         tools.append("Bash")
         allowed += [f"Bash({pattern})" for pattern in repo["bashAllow"]]
-    return ["--restricted", "--permission-mode", "dontAsk",
+    args = ["--restricted", "--permission-mode", "dontAsk",
             "--tools", ",".join(tools), "--allowedTools", ",".join(allowed),
             "--strict-mcp-config", "--disable-slash-commands",
             "--max-budget-usd", str(cfg["taskBudgetUsd"]),
             "--append-system-prompt-file", str(skills_dir(cfg) / "implement.md"),
             "--json-schema", json.dumps(SCHEMA)]
+    # Task documents (e.g. 작업 문서) are readable to the session but never writable.
+    read_only = cfg.get("readOnlyDirs") or []
+    denied = []
+    for folder in read_only:
+        args += ["--add-dir", folder]
+        rp = rule_path(folder)
+        denied += [f"Edit({rp}/**)", f"Write({rp}/**)"]
+    if denied:
+        args += ["--disallowedTools", ",".join(denied)]
+    return args
 
 
 def validate(result: dict) -> None:

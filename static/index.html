@@ -33,6 +33,10 @@
   .stages .detail { white-space:pre-wrap; word-break:break-word; font-size:13px; color:var(--muted); margin:0 0 6px 100px; }
   .stages .st.failed + .detail { color:var(--err); }
   .stages a { color:inherit; }
+  .stages .head { display:flex; gap:10px; align-items:center; margin-bottom:4px; }
+  .stages .head .title { flex:1; font-size:13px; color:var(--muted); }
+  .stages .head button { padding:2px 10px; font-size:13px; }
+  .stages .out { font-size:13px; color:var(--muted); white-space:pre-wrap; word-break:break-word; max-height:240px; overflow-y:auto; }
   #chips { display:flex; gap:8px; padding:8px 16px 0; flex-wrap:wrap; }
   #chips button { padding:4px 10px; font-size:13px; color:var(--muted); }
   #target { max-width:260px; }
@@ -69,7 +73,8 @@ const input = document.getElementById('input');
 const sendBtn = document.getElementById('send');
 const stopBtn = document.getElementById('stop');
 const statusEl = document.getElementById('status');
-let ws, sessionId = null, current = null, running = false, stages = null, taskText = null;
+let ws, sessionId = null, current = null, running = false;
+const tasks = {};  // task_id -> { box, stages, out, text, note, stop }
 const modeEl = document.getElementById('mode');
 const targetEl = document.getElementById('target');
 const chipsEl = document.getElementById('chips');
@@ -134,10 +139,20 @@ function renderChecks(items) {
   });
   checksEl.className = 'show';
 }
-function newStages() {
+// One stage box per task_id; several tasks can run at once.
+function taskBox(id, repo) {
+  const old = tasks[id];
+  if (old && old.box.isConnected) return old;
   const box = document.createElement('div');
   box.className = 'msg stages';
-  stages = {};
+  const head = document.createElement('div'); head.className = 'head';
+  const title = document.createElement('span'); title.className = 'title'; title.textContent = '작업 ' + id + (repo ? ' · ' + repo : '');
+  const note = document.createElement('span'); note.className = 'title';
+  const stop = document.createElement('button'); stop.type = 'button'; stop.textContent = '중단';
+  stop.onclick = () => { stop.disabled = true; ws.send(JSON.stringify({ type: 'cancel', task_id: id })); };
+  head.append(title, note, stop);
+  box.appendChild(head);
+  const stages = {};
   Object.keys(STAGE_NAMES).forEach((k) => {
     const row = document.createElement('div'); row.className = 'st';
     const name = document.createElement('span'); name.className = 'name'; name.textContent = STAGE_NAMES[k];
@@ -147,11 +162,20 @@ function newStages() {
     box.append(row, detail);
     stages[k] = { row, mark, detail };
   });
+  const out = document.createElement('div'); out.className = 'out';
+  box.appendChild(out);
   log.appendChild(box);
   log.scrollTop = log.scrollHeight;
+  tasks[id] = { box, stages, out, text: null, note, stop };
+  return tasks[id];
 }
-function setStage(k, status, detail) {
-  const s = stages && stages[k];
+function taskLine(t, cls, text) {
+  const el = document.createElement('div'); if (cls) el.className = cls; el.textContent = text;
+  t.out.appendChild(el); t.out.scrollTop = t.out.scrollHeight;
+  return el;
+}
+function setStage(id, k, status, detail) {
+  const s = taskBox(id).stages[k];
   if (!s) return;
   s.mark.textContent = STAGE_MARK[status] || status;
   s.row.className = 'st ' + status;
@@ -194,6 +218,7 @@ function connect() {
       fillTargets(m.targets);
       document.getElementById('ver').textContent = 'v' + m.version;
       m.repos.forEach((r) => { const o = document.createElement('option'); o.value = r; o.textContent = '작업: ' + r; modeEl.appendChild(o); });
+      (m.active || []).forEach((a) => { taskBox(a.task_id, a.repo).note.textContent = a.status === 'queued' ? '대기 중' : '진행 중 (이전 단계 기록은 실행 기록에서)'; });
     }
     else if (m.type === 'targets') fillTargets(m.targets);
     else if (m.type === 'audit') renderAudit(m);
@@ -209,15 +234,21 @@ function connect() {
     }
     else if (m.type === 'warn') add('error', '⚠ ' + m.message);
     else if (m.type === 'cancelled') { current = null; add('tool', '중단했습니다.'); setRunning(false); }
+    else if (m.type === 'error' && m.task_id) taskLine(taskBox(m.task_id), 'error', m.message);
     else if (m.type === 'error') { current = null; add('error', m.message); setRunning(false); }
-    else if (m.type === 'task_start') { newStages(); taskText = null; }
-    else if (m.type === 'stage') setStage(m.stage, m.status, m.detail);
-    else if (m.type === 'task_text') { if (!taskText) taskText = add('tool', ''); taskText.textContent += m.text; log.scrollTop = log.scrollHeight; }
-    else if (m.type === 'task_tool') { taskText = null; add('tool', '도구: ' + m.name); }
+    else if (m.type === 'task_queued') taskBox(m.task_id, m.repo).note.textContent = '대기 중 (' + m.position + '번째)';
+    else if (m.type === 'task_start') { const t = taskBox(m.task_id, m.repo); t.note.textContent = ''; t.text = null; }
+    else if (m.type === 'stage') setStage(m.task_id, m.stage, m.status, m.detail);
+    else if (m.type === 'task_text') { const t = taskBox(m.task_id); if (!t.text) t.text = taskLine(t, '', ''); t.text.textContent += m.text; t.out.scrollTop = t.out.scrollHeight; }
+    else if (m.type === 'task_tool') { const t = taskBox(m.task_id); t.text = null; taskLine(t, '', '도구: ' + m.name); }
     else if (m.type === 'pr') {
-      add('assistant', 'PR 상태: ' + m.state + ' · 리뷰: ' + m.review + ' · 체크 성공 ' + m.checks.ok + ' / 실패 ' + m.checks.fail + ' / 진행 ' + m.checks.pending);
+      taskLine(taskBox(m.task_id), '', 'PR 상태: ' + m.state + ' · 리뷰: ' + m.review + ' · 체크 성공 ' + m.checks.ok + ' / 실패 ' + m.checks.fail + ' / 진행 ' + m.checks.pending);
     }
-    else if (m.type === 'task_end') { if (m.note) add(m.ok ? 'assistant' : 'error', m.note); setRunning(false); }
+    else if (m.type === 'task_end') {
+      const t = taskBox(m.task_id);
+      t.stop.disabled = true; t.note.textContent = m.ok ? '완료' : '멈춤';
+      if (m.note) taskLine(t, m.ok ? '' : 'error', m.note);
+    }
   };
 }
 function send() {
@@ -226,9 +257,10 @@ function send() {
   add('user', text);
   input.value = '';
   current = null;
-  setRunning(true);
+  // Implement tasks run in the background (each has its own box and stop button), so only inspect blocks input.
   if (modeEl.value) ws.send(JSON.stringify({ type: 'task', repo: modeEl.value, text }));
   else {
+    setRunning(true);
     // A saved session belongs to the folder it was started in; do not resume it from another.
     let saved = null;
     try { saved = sessionStorage.getItem('hubTarget'); } catch (e) {}

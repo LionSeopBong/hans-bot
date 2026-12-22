@@ -65,10 +65,17 @@ def validate(result: dict) -> None:
         raise StageError("implement", f"브랜치 slug 형식이 올바르지 않습니다: {result['slug']}")
 
 
-async def run_task(cfg: dict, repo_name: str, prompt: str, emit, handle: TaskHandle) -> None:
+async def run_task(cfg: dict, repo_name: str, prompt: str, emit, handle: TaskHandle,
+                   task_id: str | None = None) -> None:
     repo = cfg["repos"][repo_name]
-    task_id = time.strftime("%Y%m%d-%H%M%S")
-    rec = {"id": task_id, "repo": repo_name, "prompt": prompt, "status": "running",
+    task_id = task_id or time.strftime("%Y%m%d-%H%M%S")
+    raw_emit = emit
+
+    async def emit(msg: dict):
+        # Several tasks share one event stream, so every event says which task it belongs to.
+        await raw_emit({**msg, "task_id": task_id})
+
+    rec ={"id": task_id, "repo": repo_name, "prompt": prompt, "status": "running",
            "stages": {}, "worktree": None, "branch": None, "pr": None}
     board.save_task(rec)
 

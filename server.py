@@ -14,7 +14,7 @@ import audit
 import checks
 from claude_runner import ClaudeNotFound, ClaudeRun, chat_args
 import git_ops
-from pipeline import TaskHandle, run_task
+from task_manager import TaskManager
 
 ROOT = Path(__file__).parent
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0"
@@ -25,6 +25,7 @@ ALLOWED_ORIGINS = {f"http://127.0.0.1:{CFG['port']}", f"http://localhost:{CFG['p
 log = logging.getLogger("hub")
 check_task: asyncio.Task | None = None
 targets: list[dict] = []
+manager: TaskManager | None = None
 
 
 def start_checks() -> None:
@@ -39,9 +40,15 @@ async def refresh_targets() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global manager
+    # One manager for the server's lifetime: tasks outlive browser connections.
+    manager = TaskManager(CFG)
     start_checks()
     await refresh_targets()
-    yield
+    try:
+        yield
+    finally:
+        manager.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -60,8 +67,8 @@ async def ws_endpoint(ws: WebSocket):
         return
     await ws.accept()
 
-    cancel_current = None  # cancels whichever chat or task started last
-    task: asyncio.Task | None = None
+    cancel_current = None  # cancels this connection's inspect chat (implement tasks live in the manager)
+    task: asyncio.Task | None = None  # this connection's inspect chat
 
     async def emit(msg: dict):
         # The browser may close mid-run; that is expected, so log it instead of raising.
@@ -91,17 +98,10 @@ async def ws_endpoint(ws: WebSocket):
             await emit({"type": "error", "message": f"서버 오류: {e!r}"})
             raise
 
-    async def do_task(repo: str, prompt: str):
-        nonlocal cancel_current
-        handle = TaskHandle()
-        cancel_current = handle.cancel
-        try:
-            await run_task(CFG, repo, prompt, emit, handle)
-        except ClaudeNotFound as e:
-            await emit({"type": "error", "message": str(e)})
-
     await emit({"type": "hello", "repos": list(CFG["repos"]), "push": CFG["permissions"]["push"],
-                "targets": targets, "version": VERSION})
+                "targets": targets, "version": VERSION,
+                "maxParallel": manager.max_parallel, "active": manager.list_active()})
+    manager.subscribe(emit)
     asyncio.create_task(send_checks())
 
     try:
@@ -126,9 +126,6 @@ async def ws_endpoint(ws: WebSocket):
                     continue
                 task = asyncio.create_task(do_chat(prompt, sid, cwd))
             elif kind == "task":
-                if busy:
-                    await emit({"type": "error", "message": "이미 실행 중입니다."})
-                    continue
                 prompt = (msg.get("text") or "").strip()
                 repo = msg.get("repo")
                 if not prompt:
@@ -136,9 +133,13 @@ async def ws_endpoint(ws: WebSocket):
                 if repo not in CFG["repos"]:
                     await emit({"type": "error", "message": f"등록되지 않은 저장소입니다: {repo}"})
                     continue
-                task = asyncio.create_task(do_task(repo, prompt))
+                await manager.start_task(repo, prompt)
             elif kind == "cancel":
-                if busy and cancel_current is not None:
+                task_id = msg.get("task_id")
+                if task_id:
+                    if not await manager.cancel(task_id):
+                        await emit({"type": "error", "message": f"실행 중인 작업이 아닙니다: {task_id}"})
+                elif busy and cancel_current is not None:
                     cancel_current()
             elif kind == "audit":
                 await emit({"type": "audit", **await asyncio.to_thread(audit.build_report)})
@@ -150,6 +151,8 @@ async def ws_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        # Implement tasks keep running after the browser leaves; only this connection's chat stops.
+        manager.unsubscribe(emit)
         if cancel_current is not None:
             cancel_current()
 

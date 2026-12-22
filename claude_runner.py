@@ -26,7 +26,13 @@ GIT_READ = ["git log:*", "git show:*", "git diff:*", "git status:*", "git blame:
             "git remote -v", "git branch", "git branch -a", "git branch -r",
             "git branch -vv", "git branch --show-current"]
 GIT_DENY = ["git * --output*"]
-SKILLS = Path(__file__).parent / "skills"
+DEFAULT_SKILLS = Path(__file__).parent / "skills"
+
+
+def skills_dir(cfg: dict) -> Path:
+    """Role prompts live in the rules folder Hans edits (cfg["skillsDir"]); the repo copy is the default."""
+    d = cfg.get("skillsDir")
+    return Path(d) if d and Path(d).is_dir() else DEFAULT_SKILLS
 
 
 def chat_args(cfg: dict) -> list[str]:
@@ -40,7 +46,7 @@ def chat_args(cfg: dict) -> list[str]:
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", ",".join(allowed),
             "--max-budget-usd", str(cfg["inspectBudgetUsd"]),
-            "--append-system-prompt-file", str(SKILLS / "inspect.md"),
+            "--append-system-prompt-file", str(skills_dir(cfg) / "inspect.md"),
             "--strict-mcp-config", "--disable-slash-commands"]
     if denied:
         args += ["--disallowedTools", ",".join(denied)]

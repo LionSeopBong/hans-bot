@@ -7,7 +7,7 @@
 <style>
   :root { --bg:#fafaf9; --fg:#1c1917; --muted:#78716c; --line:#e7e5e4; --user:#e7e5e4; --accent:#1c1917; --err:#b91c1c; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#1c1917; --fg:#f5f5f4; --muted:#a8a29e; --line:#44403c; --user:#292524; --accent:#f5f5f4; --err:#f87171; }
+    :root { --bg:#1c1917; --fg:#f5f5f4; --muted:#a8a29e; --line:#44403c; --user:#292524; --accent:#f5f5f4; --err:#f87171; color-scheme: dark; }
   }
   * { box-sizing: border-box; }
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
@@ -40,7 +40,8 @@
   #chips { display:flex; gap:8px; padding:8px 16px 0; flex-wrap:wrap; }
   #chips button { padding:4px 10px; font-size:13px; color:var(--muted); }
   #target { max-width:260px; }
-  select { padding:0 8px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit; font:inherit; }
+  select { padding:0 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); font:inherit; }
+  select option { background:var(--bg); color:var(--fg); }
   form { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
   textarea { flex:1; resize:none; height:64px; padding:8px 10px; border:1px solid var(--line); border-radius:8px;
              background:transparent; color:inherit; font:inherit; }
